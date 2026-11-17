@@ -1,5 +1,5 @@
 import { useEffect, useRef, useState } from "react";
-import { BrainCircuit, Search, ArrowUpRight, Clock3, History, FileText, RefreshCw, X, MessageCircle, Maximize2, Minimize2 } from "lucide-react";
+import { BrainCircuit, Search, ArrowUpRight, Clock3, History, FileText, RefreshCw, X, MessageCircle, Maximize2, Minimize2, Activity } from "lucide-react";
 import { api, type StockSymbol, type ModelInstance } from "./api";
 import { analystApi, type AnalystRun, type AnalystCoverage, type AnalystEvidence, type AnalystRequest, type AnalystRevision, type AnalystDailyReview, type AnalystDiscussionContext } from "./stockAnalystApi";
 import { AnalystFollowup } from "./AnalystFollowup";
@@ -46,6 +46,9 @@ export function AiStockAnalyst() {
   const [now, setNow] = useState(Date.now());
   const [dataOpened, setDataOpened] = useState(false);
   const [showHistory, setShowHistory] = useState(false);
+  const [showStartConfirmation, setShowStartConfirmation] = useState(false);
+  const [startError, setStartError] = useState("");
+  const [modelTestMessage, setModelTestMessage] = useState("");
   const [configure, setConfigure] = useState(false);
   const [mobilePane, setMobilePane] = useState("reader");
   const [discussionContext, setDiscussionContext] = useState<AnalystDiscussionContext | null>(null);
@@ -142,8 +145,14 @@ export function AiStockAnalyst() {
     window.addEventListener("keydown", close);
     return () => window.removeEventListener("keydown", close);
   }, [showHistory]);
+  useEffect(() => {
+    if (!showStartConfirmation) return;
+    const close = (e: KeyboardEvent) => { if (e.key === "Escape" && !submitting) setShowStartConfirmation(false); };
+    window.addEventListener("keydown", close);
+    return () => window.removeEventListener("keydown", close);
+  }, [showStartConfirmation, submitting]);
 
-  function choose(row: StockSymbol) { setStock(row); setQuery(row.name); setMatches([]); setNotice(""); }
+  function choose(row: StockSymbol) { setStock(row); setQuery(row.name); setMatches([]); setNotice(""); setModelTestMessage(""); }
   function restoreRun(row: AnalystRun) {
     setActive(row);
     setStock({ market: row.market, symbol: row.symbol, name: row.name });
@@ -151,29 +160,48 @@ export function AiStockAnalyst() {
     setQuery(row.name);
     setMonths(row.period_months);
     setMatches([]);
-    setShowHistory(false); setMobilePane("reader"); setConfigure(false);
+    setShowHistory(false); setMobilePane("reader"); setConfigure(false); setModelTestMessage("");
+    setTab(row.status === "FAILED" ? "process" : "result");
     remember("ai-analyst-active", String(row.id));
   }
   function discuss(text: string, evidenceId?: string) {
     setPartnerCollapsed(false); setDiscussionContext({ text, evidenceId, nonce: Date.now() }); setMobilePane("chat");
   }
-  async function start() {
+  function start() {
     if (!stock || !model || submitting || isRunning) return;
-    setSubmitting(true); setNotice("");
+    setStartError("");
+    setShowStartConfirmation(true);
+  }
+  async function confirmStart() {
+    if (!stock || !model || submitting || isRunning) return;
+    setSubmitting(true); setStartError(""); setNotice("");
     const payload: AnalystRequest = { market: stock.market, symbol: stock.symbol, period_months: months, model_instance_code: model };
     try {
       const record = await analystApi.create(payload);
-      setActive(record); remember("ai-analyst-active", String(record.id)); setTab("process");
+      setActive(record); remember("ai-analyst-active", String(record.id));
+      setTab("process"); setConfigure(false); setMobilePane("reader"); setShowStartConfirmation(false);
       await loadHistory();
-    } catch (e) { setNotice(e instanceof Error ? e.message : "提交分析失败"); }
+    } catch (e) { setStartError(e instanceof Error ? e.message : "补全任务创建失败"); }
     finally { setSubmitting(false); }
   }
   async function testModel() {
     const selected = models.find(row => row.instance_code === model);
     if (!selected) return;
-    setTesting(true); setNotice("");
-    try { const result = await api.testModelInstance(selected.id); await loadModels(); setNotice(result.status === "SUCCESS" ? "模型连通测试通过，状态已刷新。完整分析还需检查输出是否完整，以及分析结构和证据引用是否有效。" : `模型测试未通过：${result.message || "服务未返回有效结果"}`); }
-    catch (e) { setNotice(e instanceof Error ? e.message : "模型测试失败"); }
+    setTesting(true); setNotice(""); setModelTestMessage("");
+    try {
+      const result = await api.testModelInstance(selected.id);
+      await loadModels();
+      const message = result.status === "SUCCESS"
+        ? `${selected.model_name} 连通测试通过，可以使用该模型重新分析。`
+        : `${selected.model_name} 测试未通过：${result.response_text || result.message || "模型未返回有效响应"}`;
+      setModelTestMessage(message);
+      setNotice(message);
+    }
+    catch (e) {
+      const message = e instanceof Error ? e.message : "模型测试失败";
+      setModelTestMessage(message);
+      setNotice(message);
+    }
     finally { setTesting(false); }
   }
   async function cancel() {
@@ -211,7 +239,7 @@ export function AiStockAnalyst() {
         <button type="button" className="analyst-secondary" disabled={!model || testing || isRunning} onClick={() => void testModel()}>{testing ? "测试中…" : "测试模型"}</button>
         <button type="button" className="analyst-primary" disabled={!stock || !model || previewing || submitting || isRunning} onClick={() => void start()}><BrainCircuit size={17} />{submitting ? "正在提交…" : isRunning ? "后台分析中" : active?.status === "FAILED" ? "重新分析" : "开始AI分析"}</button>
       </div>
-      <div className="analyst-config-note">{stock ? `${stock.name}（${stock.symbol}）` : "支持中文、代码、英文及拼音查找股票。"}<span>{selectedModel?.availability_reason || "基于本地已有数据；不会自动重复采集。"}</span></div>
+      <div className="analyst-config-note">{stock ? `${stock.name}（${stock.symbol}）` : "支持中文、代码、英文及拼音查找股票。"}<span>{selectedModel?.availability_reason || "分析前将尝试更新已登记数据源，再读取本地资料。"}</span></div>
       {previewing && <p role="status">正在读取本地资料覆盖情况…</p>}
       {coverage && <div className="analyst-preview"><div><strong>当前本地预览 {coverage.evidence_count} 条 · 开始后先同步更新</strong><span>正式分析会刷新登记数据源，再读取最新本地全量记录；预览只用于查看启动前覆盖情况。</span></div><div className="analyst-coverage-pills">{Object.entries(coverage.counts).map(([key, count]) => <span className={count ? "has-data" : "no-data"} key={key} title={`预览${count}条；本地范围内${coverage.total_counts[key] ?? count}条`}>{categories[key] || key} <b>{count}</b></span>)}</div></div>}
     </details>
@@ -239,13 +267,25 @@ export function AiStockAnalyst() {
             {!!result?.data_limitations?.length && <details open><summary>资料范围与分析限制</summary><ul>{result.data_limitations.map((text, i) => <li key={i}>{text}</li>)}</ul></details>}
             {evidence.map(row => <details key={row.evidence_id} className="analyst-evidence-row"><summary><span className="analyst-tag">{row.category_name}</span><strong>{row.title}</strong><small>{row.observed_at?.slice(0, 10) || "日期未注明"}</small></summary><div><p className="analyst-muted">来源：{row.source || "本地资料"} · 证据编号：{row.evidence_id}</p>{references.filter(ref => ref.evidence_id === row.evidence_id).map((ref, i) => <p className="analyst-citation" key={i}>AI引用：{ref.claim}</p>)}{row.excerpt && <p>{row.excerpt}</p>}<button type="button" className="analyst-text-button" onClick={() => discuss(`请解读这条资料，并说明它是否改变报告判断：${row.title}`, row.evidence_id)}>请AI解读这条资料</button>{sourceUrl(row.data?.url) && <a href={sourceUrl(row.data?.url)} target="_blank" rel="noreferrer">查看来源原文 ↗</a>}{row.data && <details><summary>查看原始数据摘录</summary><pre>{JSON.stringify(row.data, null, 2)}</pre></details>}</div></details>)}
           </div></div>
-          <div className="analyst-reader-scroll" hidden={tab !== "process"}><div className="analyst-process"><div className="analyst-steps">{phases.map((row, i) => <div key={row.code} className={`${i < phaseIndex ? "done" : i === phaseIndex ? "current" : ""} ${active.status === "FAILED" && i === phaseIndex ? "failed" : ""}`}><span>{i + 1}</span><strong>{row.label}</strong></div>)}</div><p>开始：{when(active.created_at)} · 结束：{when(active.completed_at)} · 总耗时：{elapsed}秒</p><p className="analyst-muted">模型调用阶段显示真实等待时间，不用模拟百分比代表模型内部进度。</p><ol>{(active.progress_json.events || []).map((event, i) => <li key={i}><time>{when(event.at)}</time><span>{event.message}</span></li>)}</ol><details><summary>分析来源与版本</summary><p>模型：{modelName} · 调用记录：{active.model_call_log_id || "尚未返回"}</p><p>分析技能：资深证券分析师·趋势研判 · 版本 {active.skill_version}</p></details></div></div>
+          <div className="analyst-reader-scroll" hidden={tab !== "process"}><div className="analyst-process"><div className="analyst-steps">{phases.map((row, i) => <div key={row.code} className={`${i < phaseIndex ? "done" : i === phaseIndex ? "current" : ""} ${active.status === "FAILED" && i === phaseIndex ? "failed" : ""}`}><span>{i + 1}</span><strong>{row.label}</strong></div>)}</div><p>开始：{when(active.created_at)} · 结束：{when(active.completed_at)} · 总耗时：{elapsed}秒</p><p className="analyst-muted">模型调用阶段显示真实等待时间，不用模拟百分比代表模型内部进度。</p>{active.status === "FAILED" && <section className="analyst-recovery" aria-label="失败后模型恢复操作"><strong>分析未完成，可测试模型或更换模型后重试</strong><div className="analyst-recovery-controls"><label>重试使用的模型<select aria-label="重试分析模型" value={model} onChange={event => { setModel(event.target.value); setModelTestMessage(""); }}><option value="" disabled>请选择模型</option>{models.map(row => <option key={row.id} value={row.instance_code}>{row.model_name} · {row.availability_label || "状态未知"}</option>)}</select></label><div><button type="button" className="analyst-secondary" disabled={!selectedModel || testing || isRunning} onClick={() => void testModel()}><Activity size={15} />{testing ? "模型测试中…" : "测试所选模型"}</button><button type="button" className="analyst-primary" disabled={!stock || !model || submitting || isRunning} onClick={start}><RefreshCw size={15} />使用所选模型重试</button></div></div><p>本次失败记录会保留。重试将创建新的分析记录，并重新同步数据后再调用所选模型。</p><details><summary>查看失败原因</summary><p>{active.error_message || active.progress_json.message || "任务未返回详细错误信息"}</p></details>{modelTestMessage && <p role="status" className={`analyst-recovery-result ${modelTestMessage.includes("通过") ? "success" : "failure"}`}>{modelTestMessage}</p>}</section>}<ol>{(active.progress_json.events || []).map((event, i) => <li key={i}><time>{when(event.at)}</time><span>{event.message}</span></li>)}</ol><details><summary>分析来源与版本</summary><p>模型：{modelName} · 调用记录：{active.model_call_log_id || "尚未返回"}</p><p>分析技能：资深证券分析师·趋势研判 · 版本 {active.skill_version}</p></details></div></div>
           <div ref={setTimelineTarget} className="analyst-reader-scroll analyst-tracking-pane" hidden={tab !== "timeline"} aria-label="每日观察时间轴">{active.status !== "COMPLETED" && <p className="analyst-muted">完成有效分析后即可设置每日观察。</p>}</div>
           <div ref={setTrackingTarget} className="analyst-reader-scroll analyst-tracking-pane" hidden={tab !== "tracking"} aria-label="目标价与跟踪复盘">{active.status !== "COMPLETED" && <p className="analyst-muted">完成有效分析后即可开展跟踪复盘。</p>}</div>
         </>}
       </main>
       {active?.status === "COMPLETED" ? <AnalystFollowup key={active.id} analysis={active} model={model} models={models} onModelChange={setModel} onRevision={setConfirmedRevision} onReview={setLatestReview} context={discussionContext} onClearContext={() => setDiscussionContext(null)} timelineTarget={timelineTarget} trackingTarget={trackingTarget} onNavigate={view => { setTab(view); setMobilePane("reader"); }} collapsed={partnerCollapsed} onCollapse={() => setPartnerCollapsed(value => !value)} /> : <aside className="analyst-chat-placeholder analyst-box"><MessageCircle size={28} /><h3>AI研究伙伴</h3><p>分析完成后，可在这里持续讨论。报告和股票资料将在左侧独立展示。</p></aside>}
     </div>
-    {showHistory && <div className="analyst-modal-backdrop" onClick={() => setShowHistory(false)}><aside className="analyst-history analyst-modal" role="dialog" aria-modal="true" aria-label="分析历史" onClick={e => e.stopPropagation()}><header><h3><History size={17} />分析历史</h3><div className="analyst-actions"><button type="button" aria-label="刷新分析历史" onClick={() => void loadHistory().catch(e => setNotice(e.message))}><RefreshCw size={16} /></button><button type="button" aria-label="关闭分析历史" onClick={() => setShowHistory(false)}><X size={18} /></button></div></header><p className="analyst-muted">最近50次 · 每份报告与对话独立保存</p>{!history.length && <p className="analyst-muted">暂无历史记录</p>}{history.map(row => <button type="button" disabled={isRunning && row.id !== active?.id} className={`analyst-history-row ${active?.id === row.id ? "selected" : ""}`} key={row.id} onClick={() => { restoreRun(row); setTab("result"); }}><div><strong>{row.name}</strong><span className={`analyst-status ${row.status.toLowerCase()}`}>{statuses[row.status]}</span></div><small>{row.market} · {row.symbol} · {when(row.created_at)}</small><p>{row.result_json.executive_summary || row.progress_json.message || "等待分析"}</p></button>)}</aside></div>}
+    {showStartConfirmation && stock && <div className="analyst-modal-backdrop analyst-start-confirm-backdrop" onClick={() => { if (!submitting) setShowStartConfirmation(false); }}>
+      <section className="analyst-modal analyst-start-confirm" role="dialog" aria-modal="true" aria-labelledby="analyst-start-title" onClick={e => e.stopPropagation()}>
+        <header><h3 id="analyst-start-title"><RefreshCw size={18} className={submitting ? "analyst-spin" : ""} />{submitting ? "正在创建数据补全任务" : active?.status === "FAILED" ? "更换模型后重新分析" : "先补全资料，再开始 AI 分析"}</h3><button type="button" aria-label="关闭确认弹窗" disabled={submitting} onClick={() => setShowStartConfirmation(false)}><X size={18} /></button></header>
+        <p className="analyst-start-lead">将为 <strong>{stock.name}（{stock.symbol}）</strong>使用 <strong>{selectedModel?.model_name || model}</strong>尝试更新近{months}个月资料。{active?.status === "FAILED" ? "确认后会创建一条新的分析记录；原失败记录保留在分析历史中。" : "确认后后台会先同步，再读取更新后的本地全量记录进行分析。"}</p>
+        <div className="analyst-start-scope"><strong>自动更新范围</strong><div>{["最新行情", "历史量价", "财务数据", "新闻", "公告", "F10、机构研究及问答"].map(item => <span key={item}>{item}</span>)}</div></div>
+        {coverage && <div className="analyst-start-coverage"><strong>当前本地预览 · {coverage.evidence_count} 条资料</strong><div className="analyst-coverage-pills">{Object.entries(coverage.counts).map(([key, count]) => <span className={count ? "has-data" : "no-data"} key={key}>{categories[key] || key} <b>{count}</b></span>)}</div>{coverage.missing_categories.length > 0 && <small>目前没有本地记录：{coverage.missing_categories.map(key => categories[key] || key).join("、")}。同步后会再次读取本地数据；仍无法获取的项目会作为数据限制保留。</small>}</div>}
+        <p className="analyst-start-note">仅使用系统已登记并启用的数据源。数据源无数据或网络失败时会如实记录，不会伪造数据；同步结束后仍会基于可用本地资料分析。</p>
+        {submitting && <div className="analyst-start-progress" role="status"><RefreshCw size={16} className="analyst-spin" /><div><strong>正在提交后台任务</strong><span>任务创建后将自动进入执行记录，从“同步登记数据源”开始显示实时进度。</span></div></div>}
+        {startError && <div className="analyst-error analyst-start-error" role="alert"><strong>补全任务未创建</strong><p>{startError}</p><small>请检查后端服务后重试；失败前不会调用模型。</small></div>}
+        <footer><button type="button" className="analyst-secondary" disabled={submitting} autoFocus onClick={() => setShowStartConfirmation(false)}>返回修改</button><button type="button" className="analyst-primary" disabled={submitting} onClick={() => void confirmStart()}>{submitting ? <RefreshCw size={16} className="analyst-spin" /> : <BrainCircuit size={16} />}{submitting ? "正在创建补全任务…" : startError ? "重新创建补全任务" : "确认补全并开始分析"}</button></footer>
+      </section>
+    </div>}
+    {showHistory && <div className="analyst-modal-backdrop" onClick={() => setShowHistory(false)}><aside className="analyst-history analyst-modal" role="dialog" aria-modal="true" aria-label="分析历史" onClick={e => e.stopPropagation()}><header><h3><History size={17} />分析历史</h3><div className="analyst-actions"><button type="button" aria-label="刷新分析历史" onClick={() => void loadHistory().catch(e => setNotice(e.message))}><RefreshCw size={16} /></button><button type="button" aria-label="关闭分析历史" onClick={() => setShowHistory(false)}><X size={18} /></button></div></header><p className="analyst-muted">最近50次 · 每份报告与对话独立保存</p>{!history.length && <p className="analyst-muted">暂无历史记录</p>}{history.map(row => <button type="button" disabled={isRunning && row.id !== active?.id} className={`analyst-history-row ${active?.id === row.id ? "selected" : ""}`} key={row.id} onClick={() => restoreRun(row)}><div><strong>{row.name}</strong><span className={`analyst-status ${row.status.toLowerCase()}`}>{statuses[row.status]}</span></div><small>{row.market} · {row.symbol} · {when(row.created_at)}</small><p>{row.result_json.executive_summary || row.progress_json.message || "等待分析"}</p></button>)}</aside></div>}
   </div>;
 }
